@@ -2732,6 +2732,43 @@ class _PROXY_MaxParallelRequestsHandler_v3(CustomLogger):
                 f"Error in rate limit failure event: {str(e)}"
             )
 
+    def _build_rate_limit_headers(
+        self, data: dict
+    ) -> Optional[Dict[str, str]]:
+        litellm_proxy_rate_limit_response = cast(
+            Optional[RateLimitResponse],
+            data.get("litellm_proxy_rate_limit_response", None),
+        )
+        if litellm_proxy_rate_limit_response is None:
+            return None
+
+        headers: Dict[str, str] = {}
+        for status in litellm_proxy_rate_limit_response["statuses"]:
+            prefix = f"x-ratelimit-{status['descriptor_key']}"
+            headers[f"{prefix}-remaining-{status['rate_limit_type']}"] = str(
+                status["limit_remaining"]
+            )
+            headers[f"{prefix}-limit-{status['rate_limit_type']}"] = str(
+                status["current_limit"]
+            )
+        return headers or None
+
+    async def async_post_call_response_headers_hook(
+        self,
+        data: dict,
+        user_api_key_dict: UserAPIKeyAuth,
+        response: Any,
+        request_headers: Optional[Dict[str, str]] = None,
+        litellm_call_info: Optional[Dict[str, Any]] = None,
+    ) -> Optional[Dict[str, str]]:
+        try:
+            return self._build_rate_limit_headers(data)
+        except Exception as e:
+            verbose_proxy_logger.exception(
+                f"Error in rate limit response headers hook: {str(e)}"
+            )
+            return None
+
     async def async_post_call_success_hook(
         self, data: dict, user_api_key_dict: UserAPIKeyAuth, response
     ):
@@ -2741,13 +2778,8 @@ class _PROXY_MaxParallelRequestsHandler_v3(CustomLogger):
         try:
             from pydantic import BaseModel
 
-            litellm_proxy_rate_limit_response = cast(
-                Optional[RateLimitResponse],
-                data.get("litellm_proxy_rate_limit_response", None),
-            )
-
-            if litellm_proxy_rate_limit_response is not None:
-                # Update response headers
+            headers = self._build_rate_limit_headers(data)
+            if headers is not None:
                 if hasattr(response, "_hidden_params"):
                     _hidden_params = getattr(response, "_hidden_params")
                 else:
@@ -2763,16 +2795,7 @@ class _PROXY_MaxParallelRequestsHandler_v3(CustomLogger):
                     _additional_headers = (
                         _hidden_params.get("additional_headers", {}) or {}
                     )
-
-                    # Add rate limit headers
-                    for status in litellm_proxy_rate_limit_response["statuses"]:
-                        prefix = f"x-ratelimit-{status['descriptor_key']}"
-                        _additional_headers[
-                            f"{prefix}-remaining-{status['rate_limit_type']}"
-                        ] = status["limit_remaining"]
-                        _additional_headers[
-                            f"{prefix}-limit-{status['rate_limit_type']}"
-                        ] = status["current_limit"]
+                    _additional_headers.update(headers)
 
                     setattr(
                         response,
